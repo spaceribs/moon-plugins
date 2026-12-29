@@ -9,6 +9,12 @@ on:
 env:
   # Avoids GitHub rate limits when plugins resolve versions from git tags.
   GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+  # moon and proto download their built-in plugins from ghcr.io/moonrepo, which
+  # stopped working when that organization became titon. Use GitHub releases
+  # instead, until the pinned moon uses the new location by default.
+  # https://titon.dev/blog/titon-github-rename
+  MOON_PLUGINS_USE_URL_DIST: "true"
+  PROTO_PLUGINS_USE_URL_DIST: "true"
 
 jobs:
   ci:
@@ -22,7 +28,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
-      - uses: moonrepo/setup-rust@v1
+      - uses: titon/setup-rust@v1
         with:
           cache: false
           components: clippy, rustfmt, llvm-tools
@@ -42,7 +48,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - uses: moonrepo/setup-toolchain@v0
+      - uses: titon/setup-toolchain@v0
         with:
           auto-install: true
       # moon's task cache (hashes and outputs, like each plugin's .wasm), per OS:
