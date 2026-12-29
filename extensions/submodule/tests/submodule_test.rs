@@ -292,6 +292,18 @@ mod missing {
     }
 
     #[tokio::test(flavor = "multi_thread")]
+    async fn rejects_filters_that_drop_history() {
+        let fixture = Fixture::new(&["libs/foo"]);
+        let error = fixture
+            .try_sync(&["libs/foo"], json!({ "filter": "tree:0" }))
+            .await
+            .unwrap_err();
+
+        assert!(error.contains("tree:0"), "{error}");
+        assert!(!fixture.is_checked_out("libs/foo"));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
     async fn rejects_unknown_settings() {
         let fixture = Fixture::new(&["libs/foo"]);
         let error = fixture
@@ -300,6 +312,131 @@ mod missing {
             .unwrap_err();
 
         assert!(error.contains("filters"), "{error}");
+    }
+}
+
+mod unfinished {
+    use super::*;
+
+    /// A cloned `libs/foo` whose checkout was interrupted, so it has no index.
+    async fn interrupted() -> (Fixture, std::path::PathBuf) {
+        let fixture = Fixture::new(&["libs/foo"]);
+
+        fixture.sync(&["libs/foo"], json!({})).await;
+
+        let git_dir = git(
+            &fixture.path("libs/foo"),
+            &["rev-parse", "--absolute-git-dir"],
+        );
+        let git_dir = std::path::PathBuf::from(git_dir);
+
+        std::fs::remove_file(git_dir.join("index")).unwrap();
+        std::fs::remove_file(fixture.path("libs/foo/file.txt")).unwrap();
+
+        (fixture, git_dir)
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn finishes_a_checkout_without_files() {
+        let (fixture, _) = interrupted().await;
+
+        fixture.sync(&["libs/foo"], json!({})).await;
+
+        assert!(fixture.is_checked_out("libs/foo"));
+        assert_eq!(git(&fixture.path("libs/foo"), &["status", "--short"]), "");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn finishes_a_checkout_without_a_commit() {
+        let (fixture, git_dir) = interrupted().await;
+        // Needs a fetch too.
+        let new = fixture.record_new_commit("libs/foo");
+
+        std::fs::write(git_dir.join("HEAD"), "ref: refs/heads/none\n").unwrap();
+        fixture.sync(&["libs/foo"], json!({})).await;
+
+        assert!(fixture.is_checked_out("libs/foo"));
+        assert_eq!(fixture.head("libs/foo"), new);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn never_overwrites_files_in_an_unfinished_checkout() {
+        let (fixture, _) = interrupted().await;
+        let file = fixture.path("libs/foo/file.txt");
+
+        std::fs::write(&file, "mine").unwrap();
+
+        let error = fixture
+            .try_sync(&["libs/foo"], json!({}))
+            .await
+            .unwrap_err();
+
+        assert!(error.contains("never finished"), "{error}");
+        assert_eq!(std::fs::read_to_string(file).unwrap(), "mine");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn restores_deleted_files_without_moving_the_branch() {
+        let fixture = Fixture::new(&["libs/foo"]);
+        let submodule = fixture.path("libs/foo");
+
+        fixture.sync(&["libs/foo"], json!({})).await;
+        git(&submodule, &["checkout", "--quiet", "-b", "wip"]);
+
+        let mine = commit(&submodule, "mine");
+
+        std::fs::remove_file(submodule.join("file.txt")).unwrap();
+        fixture.sync(&["libs/foo"], json!({})).await;
+
+        assert!(fixture.is_checked_out("libs/foo"));
+        assert_eq!(fixture.head("libs/foo"), mine);
+        assert_eq!(git(&submodule, &["branch", "--show-current"]), "wip");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn fails_when_a_pull_checks_out_no_files() {
+        let fixture = Fixture::new(&["libs/foo"]);
+        let remote = fixture.remotes.path().join("remote0");
+
+        git(&remote, &["rm", "--quiet", "file.txt"]);
+        git(&remote, &["commit", "--quiet", "-m", "empty"]);
+
+        let empty = git(&remote, &["rev-parse", "HEAD"]);
+
+        git(
+            fixture.workspace.path(),
+            &[
+                "update-index",
+                "--cacheinfo",
+                &format!("160000,{empty},libs/foo"),
+            ],
+        );
+
+        let error = fixture
+            .try_sync(&["libs/foo"], json!({}))
+            .await
+            .unwrap_err();
+
+        assert!(error.contains("libs/foo"), "{error}");
+        assert!(error.contains("no files"), "{error}");
+    }
+}
+
+mod sparse {
+    use super::*;
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn pulls_outside_the_parents_sparse_patterns() {
+        let fixture = Fixture::new(&["libs/foo"]);
+
+        git(
+            fixture.workspace.path(),
+            &["sparse-checkout", "set", "--cone", "--sparse-index", "app"],
+        );
+        assert!(!fixture.path("libs").exists());
+        fixture.sync(&["libs/foo"], json!({})).await;
+
+        assert!(fixture.is_checked_out("libs/foo"));
     }
 }
 

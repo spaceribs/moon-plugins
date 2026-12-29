@@ -45,7 +45,7 @@ A moon extension for workspaces whose projects live in [git submodules](https://
        toolchains: "system"
    ```
 
-   Use [`inheritedBy`](https://moonrepo.dev/docs/config/tasks#inheritedby) to give projects different tasks.
+   Use [`inheritedBy`](https://moonrepo.dev/docs/config/tasks#inheritedby) to give projects different tasks, or keep each project's `moon.yml` in the parent repo with [the layout below](#recommended-layout).
 
 4. In a fresh clone, run a task. Its submodule is pulled first:
 
@@ -55,12 +55,33 @@ A moon extension for workspaces whose projects live in [git submodules](https://
    ▮▮▮▮ foo:build
    ```
 
+## Recommended layout
+
+Put the submodule inside the project's folder, instead of making it the project's folder:
+
+```
+libs/foo/moon.yml    in the parent repo
+libs/foo/src/        the submodule
+```
+
+Each project can then define its own tasks in its `moon.yml`, and moon always finds the project, even in a fresh clone. Tasks run in `libs/foo`, so their commands and inputs start with `src/`.
+
+It also works in a sparse checkout of the parent repo. Include every project's folder, and `.moon`:
+
+```sh
+git sparse-checkout set --cone .moon libs/foo libs/bar
+```
+
+That adds each project's own files, but not its submodule, which is pulled when a task needs it.
+
 ## How it works
 
 moon syncs a project, and the projects it depends on, before running its tasks. The extension pulls in that step. A submodule belongs to a project when it's the project's folder, contains it, or is inside it. The root project (`.`) contains every submodule, so it never pulls any.
 
 - **Missing submodules** are checked out at the commit the parent repo records, even if they're configured with `update = none`. Submodules nested inside them aren't.
-- **If a pull fails**, the run fails with git's error, and the project's tasks don't run. git never waits for credentials over HTTPS, so set up a credential helper or SSH.
+- **Interrupted checkouts** are finished. If one left files behind, the run fails instead of overwriting them: delete the submodule's folder and run it again.
+- **If a pull fails**, or leaves the submodule without files, the run fails with an error and the project's tasks don't run.
+- **Credentials** must come from your git config or the environment moon runs in. A task's `env` and `envFile` don't apply, because the pull runs before any task. git never waits for a password over HTTPS, so set up a credential helper or SSH.
 - **Without a git repository** or a `.gitmodules` file, such as in an image build, the extension does nothing.
 
 ### Submodules at another commit
@@ -75,17 +96,38 @@ With `updateOutdated: true`, the extension checks out the recorded commit instea
 
 Otherwise it's left alone, and the warning says why.
 
-### Scalar
+### Scalar's settings
 
-[Scalar](https://git-scm.com/docs/scalar) speeds up git in large repositories, with tuned settings and background maintenance. With `scalar: true`, the extension runs `scalar register` on each submodule it pulls. It's worth trying for large submodules you work in every day.
+[Scalar](https://git-scm.com/docs/scalar) speeds up git in large repositories. With `scalar: true`, the extension applies the settings that make most of the difference to each submodule it pulls:
 
-It's off by default because it reaches beyond the workspace: it adds the submodule to your global git config, and schedules maintenance jobs on your machine. It never runs when `CI` is set. If Scalar is missing or fails, you get a warning and the task still runs.
+- `core.untrackedCache`, and `core.fsmonitor` where your git supports it, so `git status` doesn't check every file
+- version 4 of git's index, which is smaller
+
+It only changes the submodule's own git config. Scalar doesn't need to be installed, your global git config stays as it is, and no maintenance is scheduled. For background maintenance too, run `scalar register` in the submodule yourself.
+
+It's off by default, and never applies when `CI` is set. With the file monitor, git runs one background process **per submodule** on macOS and Windows, which adds up with many submodules.
+
+## Affected tasks in CI
+
+`moon ci` and `moon run --affected` decide what changed before the extension runs, and skip submodules that aren't checked out without an error. Checking out every submodule fixes that, but the parent repo already knows which ones changed. [`init-changed-submodules.sh`](./scripts/init-changed-submodules.sh) checks out only those, and the extension pulls whatever else the affected tasks need.
+
+Copy it into your repository, and run it before moon. For a pull request on GitHub Actions:
+
+```yaml
+- uses: actions/checkout@v7
+  with:
+    fetch-depth: 0 # the parent repo's full history
+- run: sh scripts/init-changed-submodules.sh "${{ github.event.pull_request.base.sha }}"
+- run: moon ci
+```
+
+It checks out every submodule, and says why, when it can't compare with the base commit or a shared path changed. Shared paths are `.moon` and `.gitmodules` by default. Set `SHARED_PATHS` to add others that affect every project, such as a root lockfile (`SHARED_PATHS=".moon .gitmodules pnpm-lock.yaml"`). If a fetch fails, the script fails.
 
 ## Limitations
 
-- **CI that runs affected tasks** (`moon ci`, `moon run --affected`) must check submodules out first, for example with `submodules: true` in `actions/checkout`. moon decides what's affected before the extension runs, and doesn't notice changes to submodules that aren't checked out: it skips their tasks without an error.
+- **Affected runs need changed submodules checked out first.** See [Affected tasks in CI](#affected-tasks-in-ci).
 - **Dependencies are installed one run late.** moon doesn't wait for the pull before it decides what to install. For a submodule with its own `package.json` (or similar) and lockfile, the run that pulls it doesn't install its dependencies, and the next run does. Run `moon sync` first to avoid that: it pulls every project's submodules.
-- **Project folders must exist.** git creates an empty folder for each submodule in a normal clone. A project deeper inside a submodule (`libs/foo/packages/a`) doesn't have one, and neither do submodules left out by a sparse checkout, which `scalar clone` sets up. moon then fails with "No project exists at source path".
+- **Project folders must exist.** git creates an empty folder for each submodule in a normal clone. A project deeper inside a submodule (`libs/foo/packages/a`) doesn't have one, and neither do submodules left out by a sparse checkout, which `scalar clone` sets up. moon then fails with "No project exists at source path". The [recommended layout](#recommended-layout) avoids this.
 - **Project syncing must be on.** The extension does nothing with `pipeline.syncProjects: false` or `MOON_SKIP_SYNC_PROJECT`.
 
 ## Configuration
@@ -95,6 +137,6 @@ Settings go next to `plugin` in `.moon/extensions.yml`.
 | Setting | Default | Description |
 | --- | --- | --- |
 | `updateOutdated` | `false` | Check out the recorded commit in submodules at another one, when [that can't lose work](#submodules-at-another-commit). |
-| `filter` | `"blob:none"` | [Partial clone filter](https://git-scm.com/docs/git-clone#Documentation/git-clone.txt---filterfilter-spec) for pulls. `null` makes full clones, for working offline. |
-| `scalar` | `false` | [Register](#scalar) pulled submodules with Scalar, except in CI. |
+| `filter` | `"blob:none"` | [Partial clone filter](https://git-scm.com/docs/git-clone#Documentation/git-clone.txt---filterfilter-spec) for pulls: `blob:none`, `blob:limit=<size>`, or `null` for full clones, for working offline. Others are rejected: moon needs the full history to find what's affected. It's a request: servers that don't support filters send everything. |
+| `scalar` | `false` | Apply [Scalar's main settings](#scalars-settings) to pulled submodules, except in CI. |
 | `hashWarning` | `true` | Warn after a pull when `hasher.walkStrategy` isn't `glob`. The extension only sees the setting in the workspace's own YAML config, so turn this off if it's set elsewhere, such as through `extends`. |

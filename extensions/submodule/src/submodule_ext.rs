@@ -53,6 +53,9 @@ pub fn define_extension_config() -> FnResult<Json<DefineExtensionConfigOutput>> 
 pub fn sync_project(Json(input): Json<SyncProjectInput>) -> FnResult<Json<SyncOutput>> {
     let config = parse_extension_config::<SubmoduleExtensionConfig>(input.extension_config)?;
     let root = &input.context.workspace_root;
+
+    config.validate().map_err(|error| anyhow!("{error}"))?;
+
     let mut output = SyncOutput::default();
 
     let Some(repo) = Repo::load(root)? else {
@@ -98,20 +101,44 @@ fn sync_submodule(
         return Ok(());
     };
 
-    if !root.join(path).join(".git").exists() {
-        host_log!(stderr, "Pulling submodule <path>{path}</path>");
-        pull(root, repo, path, &repo_path, config)?;
+    let state = inspect_checkout(root, path, &recorded)?;
 
-        if config.scalar {
-            register_with_scalar(root, path)?;
+    match state {
+        State::Missing | State::Unfinished => {
+            host_log!(stderr, "Pulling submodule <path>{path}</path>");
+
+            if state == State::Missing {
+                pull(root, repo, path, &repo_path, config)?;
+            } else {
+                finish(root, path, &recorded)?;
+            }
+
+            verify(root, path, &recorded)?;
+
+            if config.scalar {
+                apply_scalar_settings(root, path)?;
+            }
+
+            return warn_about_hashing(root, config);
         }
-
-        return warn_about_hashing(root, config);
+        State::Partial => {
+            return Err(anyhow!(
+                "Submodule <path>{path}</path> has files, but its checkout never finished. If there's nothing to keep in <path>{path}</path>, delete the folder and run this again"
+            ));
+        }
+        State::Emptied => {
+            // Restores from the index, so staged changes and the branch stay.
+            host_log!(
+                stderr,
+                "Restoring the files of submodule <path>{path}</path>"
+            );
+            git_ok(&["-C", path], &["checkout-index", "--all"], root)?;
+        }
+        State::CheckedOut => {}
     }
 
-    let at = ["-C", path];
-    let head = git(&at, &["rev-parse", "--verify", "HEAD"], root)?;
-    let head = head.stdout.trim();
+    let head = head_commit(root, path)?.unwrap_or_default();
+    let head = head.as_str();
 
     if head == recorded {
         return Ok(());
@@ -122,6 +149,7 @@ fn sync_submodule(
     if config.update_outdated && risk.is_none() {
         host_log!(stderr, "Updating submodule <path>{path}</path>");
         pull(root, repo, path, &repo_path, config)?;
+        verify(root, path, &recorded)?;
 
         return warn_about_hashing(root, config);
     }
@@ -149,6 +177,141 @@ fn sync_submodule(
     Ok(())
 }
 
+/// How far a submodule's checkout got.
+#[derive(PartialEq)]
+enum State {
+    /// Has no `.git`.
+    Missing,
+    /// Was cloned, but the checkout was interrupted before it wrote any files.
+    Unfinished,
+    /// Like `Unfinished`, but some files are there. They could be the user's.
+    Partial,
+    /// Was checked out, but its files were deleted.
+    Emptied,
+    CheckedOut,
+}
+
+/// An interrupted `git submodule update` leaves a `.git` that makes the
+/// submodule look checked out, with no index, or no commit in `HEAD`.
+fn inspect_checkout(root: &VirtualPath, path: &str, recorded: &str) -> AnyResult<State> {
+    if !root.join(path).join(".git").exists() {
+        return Ok(State::Missing);
+    }
+
+    let has_files = has_files(root, path)?;
+
+    Ok(
+        if head_commit(root, path)?.is_none() || is_index_empty(root, path, recorded)? {
+            if has_files {
+                State::Partial
+            } else {
+                State::Unfinished
+            }
+        } else if has_files {
+            State::CheckedOut
+        } else {
+            State::Emptied
+        },
+    )
+}
+
+/// Whether the submodule's folder has anything besides `.git`.
+fn has_files(root: &VirtualPath, path: &str) -> AnyResult<bool> {
+    for entry in fs::read_dir(root.join(path))? {
+        if entry?.file_name() != ".git" {
+            return Ok(true);
+        }
+    }
+
+    Ok(false)
+}
+
+fn head_commit(root: &VirtualPath, path: &str) -> AnyResult<Option<String>> {
+    let head = git(
+        &["-C", path],
+        &["rev-parse", "--quiet", "--verify", "HEAD^{commit}"],
+        root,
+    )?;
+
+    Ok((head.exit_code == 0).then(|| head.stdout.trim().to_owned()))
+}
+
+/// Compares with an empty tree instead of listing files, which large
+/// repositories have too many of.
+fn is_index_empty(root: &VirtualPath, path: &str, commit: &str) -> AnyResult<bool> {
+    let result = git(
+        &["-C", path],
+        &["diff-index", "--cached", "--quiet", git::empty_tree(commit)],
+        root,
+    )?;
+
+    match result.exit_code {
+        0 => Ok(true),
+        1 => Ok(false),
+        _ => Err(anyhow!(
+            "Failed to read submodule <path>{path}</path>: {}",
+            result.get_output().trim()
+        )),
+    }
+}
+
+/// Finish an interrupted checkout. `git submodule update` can't: it fails
+/// without a commit in `HEAD`, and does nothing when `HEAD` is already right.
+/// Only used when there are no files that `--force` could overwrite.
+fn finish(root: &VirtualPath, path: &str, recorded: &str) -> AnyResult<()> {
+    let at = ["-C", path];
+    let commit = format!("{recorded}^{{commit}}");
+
+    if git(&at, &["cat-file", "-e", &commit], root)?.exit_code != 0 {
+        check_pull(path, &git(&at, &["fetch"], root)?)?;
+    }
+
+    check_pull(
+        path,
+        &git(&at, &["checkout", "--force", "--detach", recorded], root)?,
+    )
+}
+
+/// git can exit successfully without checking anything out, and tasks could
+/// then pass without their sources.
+fn verify(root: &VirtualPath, path: &str, recorded: &str) -> AnyResult<()> {
+    let head = head_commit(root, path)?;
+
+    if head.as_deref() != Some(recorded) {
+        return Err(anyhow!(
+            "Failed to pull submodule <path>{path}</path>: git succeeded, but the submodule is at {} instead of {}",
+            short(head.as_deref().unwrap_or_default()),
+            short(recorded),
+        ));
+    }
+
+    if !has_files(root, path)? || is_index_empty(root, path, recorded)? {
+        return Err(anyhow!(
+            "Failed to pull submodule <path>{path}</path>: git succeeded, but checked out no files"
+        ));
+    }
+
+    Ok(())
+}
+
+fn check_pull(path: &str, result: &ExecCommandOutput) -> AnyResult<()> {
+    if result.exit_code == 0 {
+        return Ok(());
+    }
+
+    let output = result.get_output();
+    let hint = if git::is_auth_failure(&output) {
+        "\n\nThe pull runs before any task, so it doesn't get a task's `env` or `envFile`. Git credentials must come from your git config, or from the environment moon runs in."
+    } else {
+        ""
+    };
+
+    Err(anyhow!(
+        "Failed to pull submodule <path>{path}</path>: {}{hint}",
+        output.trim()
+    ))
+}
+
 /// Check a submodule out at its recorded commit.
 fn pull(
     root: &VirtualPath,
@@ -168,16 +331,7 @@ fn pull(
     args.extend(filter.as_deref());
     args.extend(["--", repo_path]);
 
-    let result = git(&repo.root_args(), &args, root)?;
-
-    if result.exit_code != 0 {
-        return Err(anyhow!(
-            "Failed to pull submodule <path>{path}</path>: {}",
-            result.get_output().trim()
-        ));
-    }
-
-    Ok(())
+    check_pull(path, &git(&repo.root_args(), &args, root)?)
 }
 
 fn inspect(root: &VirtualPath, path: &str) -> AnyResult<Checkout> {
@@ -214,31 +368,43 @@ fn inspect(root: &VirtualPath, path: &str) -> AnyResult<Checkout> {
     })
 }
 
-/// Scalar only makes git faster, so problems with it never stop a task.
-fn register_with_scalar(root: &VirtualPath, path: &str) -> AnyResult<()> {
+/// Apply the settings that make most of Scalar's difference, only in the
+/// submodule's own config: `scalar register` also changes the user's global
+/// config and schedules maintenance. Problems never stop a task.
+fn apply_scalar_settings(root: &VirtualPath, path: &str) -> AnyResult<()> {
     if get_host_env_var("CI")?.is_some() {
         return Ok(());
     }
 
-    if !command_exists(get_host_environment()?, "scalar") {
-        host_log!(
-            stderr,
-            "<caution>Can't register <path>{path}</path> with Scalar: <shell>scalar</shell> isn't on PATH.</caution>"
-        );
+    let at = ["-C", path];
+    let mut commands = vec![
+        vec!["config", "--local", "core.untrackedCache", "true"],
+        vec!["config", "--local", "index.version", "4"],
+        // The setting only applies to new indexes.
+        vec!["update-index", "--index-version", "4"],
+    ];
 
-        return Ok(());
+    // Not every platform's git has the file monitor. Set last, because later
+    // commands would start its daemon.
+    if git(&[], &["version", "--build-options"], root)?
+        .stdout
+        .contains("fsmonitor--daemon")
+    {
+        commands.push(vec!["config", "--local", "core.fsmonitor", "true"]);
     }
 
-    let result = exec(clean_env(
-        ExecCommandInput::pipe("scalar", ["register", path]).cwd(root.clone()),
-    ))?;
+    for command in commands {
+        let result = git(&at, &command, root)?;
 
-    if result.exit_code != 0 {
-        host_log!(
-            stderr,
-            "<caution>Failed to register <path>{path}</path> with Scalar:</caution> {}",
-            result.get_output().trim()
-        );
+        if result.exit_code != 0 {
+            host_log!(
+                stderr,
+                "<caution>Failed to apply Scalar's settings to <path>{path}</path>:</caution> {}",
+                result.get_output().trim()
+            );
+
+            break;
+        }
     }
 
     Ok(())

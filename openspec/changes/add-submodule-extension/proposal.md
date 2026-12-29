@@ -9,14 +9,15 @@ In a workspace whose projects live in git submodules, a fresh clone has empty pr
 - A new moon extension, `submodule_extension`, configured as `submodule` in `.moon/extensions.yml`. When moon syncs a project, it checks out the submodules holding that project's source if they're missing. moon syncs a project's dependencies too, so theirs are pulled as well.
 - It never touches a submodule that's already checked out, unless `updateOutdated` is on. Even then it leaves uncommitted changes, branches, and unpublished commits alone.
 - Pulls are partial clones (`blob:none`) by default. The `filter` setting changes or disables that.
-- An opt-in `scalar` setting registers pulled submodules with [Scalar](https://git-scm.com/docs/scalar), outside CI.
+- An opt-in `scalar` setting tunes pulled submodules with the main settings [Scalar](https://git-scm.com/docs/scalar) uses, only in each submodule's own git config, outside CI.
+- A script for CI that checks out only the submodules a change moved, so affected runs work on a fresh clone without pulling every submodule.
 - A warning when a pull happens and `hasher.walkStrategy` isn't known to be `glob`, because moon can then return wrong cached results.
 - Documentation of the required setup and the cases an extension can't cover.
 
 Out of scope:
 
-- **Tasks defined in a submodule's own `moon.yml`.** moon reads those before any hook can pull. Tasks must be defined in the parent repo.
-- **Affected runs on a fresh clone** (`moon ci`, `--affected`). moon decides what's affected before any hook runs, and doesn't see changes to submodules that aren't checked out. CI must check submodules out first.
+- **Tasks defined in a submodule's own `moon.yml`.** moon reads those before any hook can pull. Tasks must be defined in the parent repo: in shared task files, or in a project's `moon.yml` next to its submodule.
+- **Affected runs on a fresh clone, in the plugin itself** (`moon ci`, `--affected`). moon decides what's affected before any hook runs, and doesn't see changes to submodules that aren't checked out. The script above has to run first.
 - **moon 3**, whose plugin API is incompatible.
 
 ## Capabilities
