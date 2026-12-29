@@ -24,12 +24,12 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: moonrepo/setup-rust@v1
+      - uses: titon/setup-rust@v1
         with:
           cache: false
           targets: wasm32-wasip1
       - id: build
-        uses: moonrepo/build-wasm-plugin@v0
+        uses: titon/build-wasm-plugin@v0
         with:
           publish: ${{ github.ref_type == 'tag' }}
         env:

@@ -46,6 +46,12 @@ moon run :test                    # native unit tests + WASM integration tests
 moon run :lint root:format        # clippy (-D warnings) + rustfmt
 ```
 
+If moon or proto fails with "Not authorized" for `ghcr.io/moonrepo/...`, set these variables. Their built-in plugins [moved when moonrepo was renamed to titon](https://titon.dev/blog/titon-github-rename), and the pinned moon still looks in the old place:
+
+```sh
+export MOON_PLUGINS_USE_URL_DIST=true PROTO_PLUGINS_USE_URL_DIST=true
+```
+
 **On macOS**, point Cargo at LLVM's archiver for wasm builds first. Apple's `ar` can't index the precompiled wasm object that `psm` (a dependency of moon's config parser and Tera) ships, so linking fails with `undefined symbol: rust_psm_stack_pointer`:
 
 ```sh
@@ -129,7 +135,7 @@ Releases are automated with [release-plz](https://release-plz.dev) ([`release-pl
 
 1. **On every push to `main`**, release-plz opens or updates a **release PR**. It bumps the version and changelog of every plugin with releasable commits since its last release.
 2. **Merging the release PR** tags each bumped plugin (`<crate>-v<version>`, e.g. `tilt_extension-v0.2.0`), then dispatches [`release.yml`](./.github/workflows/release.yml) for each tag.
-3. **`release.yml`** builds, optimizes, strips, and checksums the plugin with [`moonrepo/build-wasm-plugin`](https://github.com/moonrepo/build-wasm-plugin). It creates the GitHub release with the `.wasm` attached and the changelog entry as notes, and publishes the plugin to ghcr.io.
+3. **`release.yml`** builds, optimizes, strips, and checksums the plugin with [`titon/build-wasm-plugin`](https://github.com/titon/build-wasm-plugin). It creates the GitHub release with the `.wasm` attached and the changelog entry as notes, and publishes the plugin to ghcr.io.
 
 The release PR is opened with GitHub Actions' token, so CI doesn't run on it. It only changes versions and changelogs of code already tested on `main`. To release by hand, bump the version and changelog, then push a tag (`git tag tilt_tool-v0.1.2 && git push origin tilt_tool-v0.1.2`).
 
