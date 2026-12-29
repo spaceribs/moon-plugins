@@ -12,7 +12,12 @@ set -euo pipefail
 
 root=$(cd "$(dirname "$0")/.." && pwd)
 work=$(mktemp -d)
-trap 'rm -rf "$work"' EXIT
+cleanup() {
+  # The file monitor would keep the folder in use on Windows.
+  git -C "$work/scalar/libs/baz" fsmonitor--daemon stop > /dev/null 2>&1 || true
+  rm -rf "$work"
+}
+trap cleanup EXIT
 urls="file://$work"
 # Paths that Windows programs understand too.
 if command -v cygpath > /dev/null; then
@@ -43,8 +48,10 @@ cat > "$work/gitconfig" << 'EOF'
   allowAnySHA1InWant = true
 EOF
 export GIT_CONFIG_GLOBAL="$work/gitconfig" GIT_CONFIG_NOSYSTEM=1
-# Scalar's maintenance would otherwise be scheduled for the real user.
-export GIT_TEST_MAINT_SCHEDULER="crontab:true"
+# Records any attempt to schedule maintenance, instead of scheduling it.
+printf '#!/bin/sh\necho "$@" >> "%s/scheduled"\n' "$work" > "$work/scheduler"
+chmod +x "$work/scheduler"
+export GIT_TEST_MAINT_SCHEDULER="crontab:$work/scheduler"
 export NO_COLOR=1
 unset CI
 
@@ -148,6 +155,72 @@ logged "Failed to pull submodule libs/foo"
 logged "fatal:"
 not_logged "foo:build ("
 
+step "A failed sign-in explains where credentials must come from"
+clone auth
+cat > "$work/ssh" << 'EOF'
+#!/bin/sh
+echo "git@example.invalid: Permission denied (publickey)." >&2
+exit 255
+EOF
+chmod +x "$work/ssh"
+git config --file .gitmodules submodule.libs/foo.url "ssh://git@example.invalid/foo"
+if GIT_SSH="$work/ssh" run run foo:build; then fail "moon succeeded"; fi
+logged "Permission denied"
+logged "envFile"
+
+step "Git settings from moon's environment apply to the pull"
+clone process-env
+git config --file .gitmodules submodule.libs/foo.url "https://example.invalid/foo"
+GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0="url.$urls/.insteadOf" GIT_CONFIG_VALUE_0="https://example.invalid/" \
+  run run foo:build
+logged "foo v1"
+
+step "An interrupted checkout is finished"
+clone interrupted
+git submodule --quiet update --init libs/foo
+rm "$(git -C libs/foo rev-parse --absolute-git-dir)/index" libs/foo/file.txt
+run run foo:build
+logged "Pulling submodule libs/foo"
+logged "foo v1"
+
+step "A project config in the parent repo, with the submodule inside the project"
+git init --quiet "$work/layout"
+mkdir -p "$work/layout/.moon" "$work/layout/libs/foo"
+cp "$parent/.moon/extensions.yml" "$work/layout/.moon/"
+cat > "$work/layout/.moon/workspace.yml" << 'EOF'
+projects: ["libs/*"]
+vcs:
+  defaultBranch: main
+hasher:
+  walkStrategy: glob
+telemetry: false
+EOF
+cat > "$work/layout/libs/foo/moon.yml" << 'EOF'
+tasks:
+  build:
+    command: "cat src/file.txt"
+    toolchains: "system"
+EOF
+printf '.moon/cache\n' > "$work/layout/.gitignore"
+git -C "$work/layout" submodule --quiet add "$urls/foo" libs/foo/src
+git -C "$work/layout" submodule --quiet add "$urls/bar" libs/bar/src
+cp "$work/layout/libs/foo/moon.yml" "$work/layout/libs/bar/moon.yml"
+git -C "$work/layout" add .
+git -C "$work/layout" commit --quiet -m v1
+git clone --quiet "$work/layout" "$work/layout-clone"
+cd "$work/layout-clone"
+run run foo:build
+logged "foo v1"
+[ ! -e libs/bar/src/file.txt ] || fail "libs/bar/src was pulled"
+
+step "The same layout in a sparse checkout of the project folders"
+git clone --quiet --sparse "$work/layout" "$work/layout-sparse"
+cd "$work/layout-sparse"
+git sparse-checkout set --cone .moon libs/foo
+[ ! -e libs/bar ] || fail "libs/bar isn't sparse"
+run run foo:build
+logged "foo v1"
+
 step "In a git hook, where git points GIT_DIR at the parent repo"
 clone hook
 printf '#!/bin/sh\nexec moon run foo:build\n' > .git/hooks/pre-commit
@@ -227,6 +300,40 @@ run run foo:build
 logged "foo v2"
 not_logged "cached"
 
+step "Affected runs see changes to submodules checked out by the CI script"
+init="$root/extensions/submodule/scripts/init-changed-submodules.sh"
+clone affected
+run run :build --affected --base HEAD~1 --head HEAD || true
+not_logged "foo v2"
+clone affected-init
+sh "$init" HEAD~1 > "$work/init"
+cat "$work/init"
+pulled foo || fail "libs/foo wasn't checked out"
+! pulled bar || fail "libs/bar was checked out"
+run run :build --affected --base HEAD~1 --head HEAD
+logged "foo v2"
+not_logged "bar v1"
+! pulled bar || fail "libs/bar was pulled"
+clone ci
+sh "$init" HEAD~1 > /dev/null
+CI=true MOON_BASE=HEAD~1 MOON_HEAD=HEAD run ci :build
+logged "foo v2"
+not_logged "bar v1"
+
+step "The CI script checks everything out when it can't compare, or a shared path changed"
+clone unknown-base
+sh "$init" 0123456789012345678901234567890123456789 | grep "isn't available" || fail "no reason given"
+pulled bar || fail "libs/bar wasn't checked out"
+clone shared
+echo "# changed" >> .moon/tasks/all.yml
+git commit --quiet -am shared
+sh "$init" HEAD~1 | grep "a shared path changed" || fail "no reason given"
+pulled bar || fail "libs/bar wasn't checked out"
+clone fetch-fails
+git config --file .gitmodules submodule.libs/foo.url "file:///missing"
+if sh "$init" HEAD~1 > "$log" 2>&1; then fail "the script succeeded"; fi
+! pulled bar || fail "libs/bar was checked out"
+
 step "updateOutdated follows the recorded commit"
 cd "$work/old"
 git pull --quiet --no-recurse-submodules
@@ -248,18 +355,32 @@ run run foo:build
 logged "Pulling submodule libs/foo"
 logged "foo v2"
 
-step "Scalar is off by default and in CI"
+step "Scalar's settings are off by default and in CI"
 clone scalar
 cp "$GIT_CONFIG_GLOBAL" "$work/gitconfig.before"
 run run foo:build
 setting "scalar: true"
 CI=true run run bar:build
-cmp "$GIT_CONFIG_GLOBAL" "$work/gitconfig.before" || fail "the global git config changed"
+for name in foo bar; do
+  ! git -C "libs/$name" config --local index.version || fail "libs/$name was tuned"
+done
 
-if command -v scalar > /dev/null; then
-  step "Scalar registers pulled submodules when it's on"
-  run run baz:build
-  scalar list | grep -q "libs/baz" || fail "libs/baz isn't registered"
+step "Scalar's settings only change the submodule's own config"
+run run baz:build
+[ "$(git -C libs/baz config --local index.version)" = 4 ] || fail "libs/baz has the wrong index version"
+[ "$(git -C libs/baz config --local core.untrackedCache)" = true ] || fail "libs/baz has no untracked cache"
+if git version --build-options | grep -q fsmonitor--daemon; then
+  [ "$(git -C libs/baz config --local core.fsmonitor)" = true ] || fail "libs/baz has no file monitor"
 fi
+cmp "$GIT_CONFIG_GLOBAL" "$work/gitconfig.before" || fail "the global git config changed"
+[ ! -e "$work/scheduled" ] || fail "maintenance was scheduled"
+# moon still reads the tuned index, with either strategy.
+git -C libs/baz status --short
+run run baz:build
+logged "cached"
+sed 's/walkStrategy: glob/walkStrategy: vcs/' .moon/workspace.yml > "$work/yml"
+cp "$work/yml" .moon/workspace.yml
+run run baz:build
+logged "baz v1"
 
 printf '\nPASS\n'

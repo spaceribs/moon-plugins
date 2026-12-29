@@ -80,6 +80,32 @@ impl Checkout {
     }
 }
 
+/// The hash of an empty tree, in the hash format `commit` uses.
+pub fn empty_tree(commit: &str) -> &'static str {
+    if commit.len() == 64 {
+        "6ef19b41225c5369f1c104d45d8d85efa9b057b53b14b4b9b939dd74decc5321"
+    } else {
+        "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
+    }
+}
+
+/// Whether git's output says it couldn't sign in to a remote. Hosts also
+/// report private repositories as missing.
+pub fn is_auth_failure(output: &str) -> bool {
+    let output = output.to_lowercase();
+
+    [
+        "could not read username",
+        "could not read password",
+        "terminal prompts disabled",
+        "authentication failed",
+        "permission denied (publickey",
+        "repository not found",
+    ]
+    .iter()
+    .any(|text| output.contains(text))
+}
+
 /// Quote a path for the commands shown in messages.
 pub fn quote(path: &str) -> String {
     if path.contains(char::is_whitespace) {
@@ -185,6 +211,26 @@ mod tests {
         ] {
             assert!(checkout.update_risk().is_some(), "{checkout:?}");
         }
+    }
+
+    #[test]
+    fn picks_the_empty_tree_by_hash_format() {
+        assert_eq!(empty_tree(&"a".repeat(40)).len(), 40);
+        assert_eq!(empty_tree(&"a".repeat(64)).len(), 64);
+    }
+
+    #[test]
+    fn recognizes_auth_failures() {
+        assert!(is_auth_failure(
+            "fatal: could not read Username for 'https://github.com': terminal prompts disabled"
+        ));
+        assert!(is_auth_failure(
+            "git@github.com: Permission denied (publickey)."
+        ));
+        assert!(is_auth_failure("remote: Repository not found."));
+        assert!(!is_auth_failure(
+            "fatal: '/missing' does not appear to be a git repository"
+        ));
     }
 
     #[test]

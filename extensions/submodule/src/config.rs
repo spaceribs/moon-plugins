@@ -15,12 +15,12 @@ pub struct SubmoduleExtensionConfig {
     /// branch is checked out, and its current commit is published.
     pub update_outdated: bool,
 
-    /// The partial clone filter to pull with (`git clone --filter`), or `null`
-    /// for full clones.
+    /// The partial clone filter to pull with (`git clone --filter`):
+    /// `blob:none`, `blob:limit=<size>`, or `null` for full clones.
     pub filter: Option<String>,
 
-    /// Register pulled submodules with Scalar, except in CI. This changes the
-    /// user's global git config and schedules background maintenance.
+    /// Tune pulled submodules, except in CI, with the main settings Scalar
+    /// uses, in each submodule's own git config. Scalar itself isn't needed.
     pub scalar: bool,
 
     /// Warn after a pull when `hasher.walkStrategy` isn't known to be `glob`.
@@ -34,6 +34,27 @@ impl Default for SubmoduleExtensionConfig {
             filter: Some("blob:none".into()),
             scalar: false,
             hash_warning: true,
+        }
+    }
+}
+
+impl SubmoduleExtensionConfig {
+    /// Only filters that keep every commit and tree are allowed: moon diffs
+    /// submodules to find what's affected, and would otherwise fetch trees one
+    /// by one while it does.
+    pub fn validate(&self) -> Result<(), String> {
+        match self.filter.as_deref() {
+            None | Some("blob:none") => Ok(()),
+            Some(filter)
+                if filter
+                    .strip_prefix("blob:limit=")
+                    .is_some_and(|size| size.starts_with(|c: char| c.is_ascii_digit())) =>
+            {
+                Ok(())
+            }
+            Some(filter) => Err(format!(
+                "Unsupported `filter` \"{filter}\" for the submodule extension: use \"blob:none\", \"blob:limit=<size>\", or null for full clones"
+            )),
         }
     }
 }
@@ -63,14 +84,14 @@ mod tests {
         assert_eq!(
             parse(json!({
                 "updateOutdated": true,
-                "filter": "tree:0",
+                "filter": "blob:limit=1m",
                 "scalar": true,
                 "hashWarning": false,
             }))
             .unwrap(),
             SubmoduleExtensionConfig {
                 update_outdated: true,
-                filter: Some("tree:0".into()),
+                filter: Some("blob:limit=1m".into()),
                 scalar: true,
                 hash_warning: false,
             }
@@ -80,6 +101,26 @@ mod tests {
     #[test]
     fn a_null_filter_disables_it() {
         assert_eq!(parse(json!({ "filter": null })).unwrap().filter, None);
+    }
+
+    #[test]
+    fn only_allows_filters_that_keep_history() {
+        let validate =
+            |filter: serde_json::Value| parse(json!({ "filter": filter })).unwrap().validate();
+
+        for filter in [json!(null), json!("blob:none"), json!("blob:limit=100k")] {
+            assert_eq!(validate(filter), Ok(()));
+        }
+
+        for filter in [
+            "tree:0",
+            "sparse:oid=abc",
+            "blob:limit=",
+            "combine:blob:none+tree:0",
+            "",
+        ] {
+            assert!(validate(json!(filter)).is_err(), "{filter}");
+        }
     }
 
     #[test]
