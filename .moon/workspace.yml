@@ -4,6 +4,7 @@ projects:
   root: "."
   # Extensions (moon)
   tilt-extension: "extensions/tilt"
+  submodule-extension: "extensions/submodule"
   # Toolchains (moon)
   tilt-toolchain: "toolchains/tilt"
   # Tools (proto)

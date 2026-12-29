@@ -81,6 +81,11 @@ jobs:
       - name: End-to-end
         shell: bash
         run: bash scripts/e2e-tilt.sh
+      # Real moon and git on temporary repositories: submodules are pulled when
+      # needed, and existing checkouts are left alone (see the script).
+      - name: End-to-end (submodules)
+        shell: bash
+        run: bash scripts/e2e-submodule.sh
 
   commits:
     name: Commit messages

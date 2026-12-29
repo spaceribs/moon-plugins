@@ -5,6 +5,7 @@ Custom [WASM plugins](https://moonrepo.dev/docs/guides/wasm-plugins) for [moon](
 | Plugin | Kind | Crate | Description |
 | --- | --- | --- | --- |
 | [Tilt](./extensions/tilt) | moon extension | `tilt_extension` | Exposes the moon task graph as Tilt resources (`moon ext tilt -- up`). |
+| [Submodule](./extensions/submodule) | moon extension | `submodule_extension` | Pulls a project's git submodules before its tasks run. |
 | [Tilt](./toolchains/tilt) | moon toolchain | `tilt_toolchain` | Installs and pins Tilt for tasks and the extension. |
 | [Tilt](./tools/tilt) | proto tool | `tilt_tool` | `proto install tilt`. Also bundled into `tilt_toolchain`. |
 
@@ -19,7 +20,7 @@ tilt:
   # plugin: "github://spaceribs/moon-plugins/tilt_extension@tilt_extension-v0.1.0"       # pinned (full release tag)
 ```
 
-Each plugin's README covers setup: start with the [Tilt extension's quick start](./extensions/tilt#quick-start). The [glossary](./GLOSSARY.md) separates moon's, Tilt's, and the extension's terms.
+Each plugin's README covers setup: see the quick start for the [Tilt extension](./extensions/tilt#quick-start) or the [submodule extension](./extensions/submodule#quick-start). The [glossary](./GLOSSARY.md) separates moon's, Tilt's, and the extension's terms.
 
 **Supported platforms:** Linux, macOS, and Windows (x64), all tested in CI. The extension's container image builds need Linux or macOS, which includes Windows through WSL2.
 
