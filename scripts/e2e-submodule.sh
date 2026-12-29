@@ -33,6 +33,10 @@ step "Build the plugin"
 (cd "$root" && moon run submodule-extension:build)
 wasm="$root/target/wasm32-wasip1/release/submodule_extension.wasm"
 
+# When moon is installed with proto, it needs a pinned version here too. proto
+# also looks in parent folders, so this covers every repository below.
+grep '^moon = ' "$root/.prototools" > "$work/.prototools"
+
 cat > "$work/gitconfig" << 'EOF'
 [user]
   name = Test
