@@ -20,7 +20,7 @@
 ## 4. Integration
 
 - [x] 4.1 Add `scripts/e2e-submodule.sh`, run in CI, with real moon on fresh clones: only needed submodules are pulled, a dependency's is pulled, a failed pull stops the task, several pull in parallel, and with `walkStrategy: glob` two commits never share a cached result. Also run a submodule with its own `package.json` and correct the README if its install is missed. Verify the script passes
-- [ ] 4.2 Add the extension to the root README's table, and its terms ("pull", "outdated submodule") to `GLOSSARY.md`, whose introduction only covers Tilt today. Verify `moon run :build :test :lint root:format root:openspec` passes, with the tests passing on Linux, macOS, and Windows in CI
+- [x] 4.2 Add the extension to the root README's table, and its terms ("pull", "outdated submodule") to `GLOSSARY.md`, whose introduction only covers Tilt today. Verify `moon run :build :test :lint root:format root:openspec` passes, with the tests passing on Linux, macOS, and Windows in CI
 
 ## 5. Review feedback
 
