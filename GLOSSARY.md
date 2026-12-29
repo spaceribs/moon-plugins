@@ -6,6 +6,8 @@ The Tilt plugins sit between two tools that each have their own vocabulary, and 
 - **[Tilt](#tilt)**: Tilt's terms. The plugins write Tiltfiles in them and don't redefine them.
 - **[The extension](#the-extension)**: terms this repo invented. They exist only here, so they're defined here.
 
+The [submodule extension](./extensions/submodule) is separate from the Tilt plugins, and has its [own short section](#the-submodule-extension). Everywhere else in this file, "the extension" is the Tilt extension.
+
 When writing docs, specs, commits, or PRs, use a term in the meaning its context gives it. Qualify a [homonym](#homonyms) when the sentence alone doesn't say which context it's in. A new extension term goes into this file in the same change that introduces it.
 
 ## Context map
@@ -163,6 +165,18 @@ Terms this repo introduced. Where a term reuses a moon or Tilt word, it's narrow
 | **section** | One generated file (`Tiltfile`, `lib`, `args`, `resources`, `image`, `workloads`, `buttons`, `selection`), rendered from its **section template** (`moon/sections/<section>.tera`). A `<section>.tera` in `templateDir` overrides one. |
 | **load check** | `moon ext tilt -- generate --load`: load the main Tiltfile as Tilt does (`tilt alpha tiltfile-result`), without a cluster, and fail with Tilt's error if it doesn't load. Catches what generation can't, such as a declared workload no Tiltfile deploys. |
 | **generated header** | The comment each generated file starts with. Generation only rewrites or deletes files that start with it. |
+
+## The submodule extension
+
+| Term | Meaning |
+| --- | --- |
+| **pull** | Check out a missing submodule at its recorded commit (`git submodule update --init`), cloning it if needed. Not `git pull`, which moves a branch. |
+| **recorded commit** | The commit the parent repo stores for a submodule. |
+| **missing submodule** | One that isn't checked out: its folder has no `.git`. |
+| **outdated submodule** | One that's checked out at another commit than the recorded one, even if that commit is newer. |
+| **update** | Check out the recorded commit in an outdated submodule (`updateOutdated`). |
+
+"Sync" here is moon's project sync, the step before a project's tasks. It's neither workspace sync nor a Live Update sync.
 
 ## Homonyms
 

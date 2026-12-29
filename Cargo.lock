@@ -5587,6 +5587,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "submodule_extension"
+version = "0.1.0"
+dependencies = [
+ "extism-pdk",
+ "moon_pdk",
+ "moon_pdk_api",
+ "moon_pdk_test_utils",
+ "schematic",
+ "serde",
+ "serde_json",
+ "serde_norway",
+ "starbase_sandbox",
+ "tokio",
+]
+
+[[package]]
 name = "subtle"
 version = "2.6.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"

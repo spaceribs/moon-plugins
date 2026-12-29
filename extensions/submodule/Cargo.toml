@@ -1,0 +1,30 @@
+[package]
+name = "submodule_extension"
+version = "0.1.0"
+description = "moon extension WASM plugin that pulls a project's git submodules before its tasks run."
+authors = ["spaceribs"]
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+extism-pdk = { workspace = true }
+moon_pdk = { workspace = true }
+moon_pdk_api = { workspace = true }
+schematic = { workspace = true }
+serde = { workspace = true }
+serde_norway = { workspace = true }
+
+[dev-dependencies]
+moon_pdk_test_utils = { workspace = true }
+serde_json = { workspace = true }
+starbase_sandbox = { workspace = true }
+tokio = { workspace = true }
+
+[features]
+default = ["wasm"]
+wasm = []
